@@ -36,13 +36,19 @@
   var DIM_LABELS = {
     "Age Group": "Age",
     "Time in Workforce": "Time in workforce",
-    "Sector Group (placeholder)": "Sector"
+    "Sector Group (placeholder)": "Sector",
+    "Time in current workplace": "Time at workplace",
+    "Work Status": "Work status"
   };
 
   /* Placeholder line icons, 24 x 24, stroke = currentColor. A final set from
      any one consistent source replaces these; swap the SVG strings here and every card follows. */
   var ICONS = {
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/>',
+    table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
+    quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6M15 7h4v4c0 3-1.5 5-4 6"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
     spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
     briefcase: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
     cap: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/>',
@@ -99,7 +105,8 @@
     }
     var view = VIEWS[cfg.view || "stack"];
     var banner = data.banner;
-    var dims = (cfg.dims || data.dimensions).filter(function (d) { return d !== "Total"; });
+    /* a question's own breakdowns (q.dims, from the importer) unless the card names some */
+    var dims = (cfg.dims || q.dims || data.dimensions).filter(function (d) { return d !== "Total"; });
     var ctx = {
       root: root, cfg: cfg, data: data, q: q, banner: banner, dims: dims, view: view,
       minN: (data.meta && data.meta.min_n) || MIN_N_DEFAULT,
@@ -111,10 +118,11 @@
       banner.forEach(function (c, i) { if (c.dim === dim) out.push(i); });
       return out;
     };
+    assignId(ctx);
     buildShell(ctx);
     view.render(ctx, false);
     renderTable(ctx);
-    addDownload(ctx);
+    addUse(ctx);
     arm(ctx);
     root.__bpcp = ctx;
     return ctx;
@@ -155,6 +163,7 @@
         syncFilters(ctx);
         ctx.view.render(ctx, true);
         renderTable(ctx);
+        track(ctx, "filter_dim");
       });
       dimsRow.appendChild(b);
     });
@@ -165,6 +174,7 @@
       ctx.chips.setAttribute("aria-label", "Show one group");
       filters.appendChild(ctx.chips);
     }
+    if (!ctx.dims.length) filters.hidden = true;  /* all respondents only: no buttons */
     card.appendChild(filters);
     ctx.filters = filters;
 
@@ -178,6 +188,7 @@
 
     var det = h("details", "bpcp-table");
     det.appendChild(h("summary", null, "Show the numbers"));
+    det.addEventListener("toggle", function () { if (det.open) track(ctx, "numbers_open"); });
     ctx.tableWrap = h("div", "bpcp-scroll");
     det.appendChild(ctx.tableWrap);
     card.appendChild(det);
@@ -220,6 +231,7 @@
         syncFilters(ctx);
         ctx.view.render(ctx, true);
         renderTable(ctx);
+        track(ctx, "filter_group");
       });
       ctx.chips.appendChild(b);
     });
@@ -299,7 +311,7 @@
     ctx.waiting = true;
   }
   function arm(ctx) {
-    if (reduced() || !("IntersectionObserver" in window)) { ctx.played = true; return; }
+    if (reduced() || !("IntersectionObserver" in window)) { ctx.played = true; return; }  /* no observer: no "view" event either */
     var r = ctx.root.getBoundingClientRect();
     var onScreen = r.top < window.innerHeight && r.bottom > 0;
     if (onScreen) play(ctx);  /* already on screen: grow in right away */
@@ -326,6 +338,7 @@
   function play(ctx) {
     if (!ctx) return;
     ctx.played = true;
+    if (!ctx.seen) { ctx.seen = true; track(ctx, "view"); }
     if (reduced()) { ctx.card.classList.remove("bpcp-pre"); if (ctx.view.settle) ctx.view.settle(ctx); return; }
     ctx.card.classList.add("bpcp-pre");
     void ctx.card.offsetWidth;  /* commit the collapsed state before releasing it */
@@ -564,6 +577,7 @@
           btn.type = "button";
           btn.addEventListener("click", function () {
             ctx.state.expanded = !ctx.state.expanded;
+            track(ctx, ctx.state.expanded ? "expand" : "collapse");
             rank.render(ctx, true);
             renderTable(ctx);
           });
@@ -714,7 +728,8 @@
    * cfg: order (answer indices, left to right), colors ({answer: token}),
    *      phrases ({answer: "trust the Democratic Party more"}),
    *      sentence ("{pct} of {noun} {phrase} with {item}."),
-   *      nouns ({dimension: "respondents ages {g}"}), color ("group" | "answer")
+   *      nouns ({dimension: "respondents ages {g}"}; "Total" names the whole base),
+   *      color ("group" | "answer")
    */
   var SVGNS = "http://www.w3.org/2000/svg";
   var GROUP_HUES = 5;  /* five validated group hues; more groups switch to answer colors */
@@ -751,7 +766,7 @@
   }
 
   function flowNoun(ctx, col) {
-    if (col < 0) return "all respondents";
+    if (col < 0) return (ctx.cfg.nouns || {}).Total || "all respondents";
     var g = ctx.banner[col].label, tpl = (ctx.cfg.nouns || {})[ctx.banner[col].dim] || "respondents in the {g} group";
     return tpl.replace("{g}", g).replace("{glc}", g.toLowerCase());
   }
@@ -784,7 +799,7 @@
         sel.appendChild(o);
       });
       sel.value = st.item;
-      sel.addEventListener("change", function () { st.item = +sel.value; st.sel = -1; flow.render(ctx, true); renderTable(ctx); });
+      sel.addEventListener("change", function () { st.item = +sel.value; st.sel = -1; flow.render(ctx, true); renderTable(ctx); track(ctx, "flow_item"); });
       wrap.appendChild(sel);
       ui.appendChild(wrap);
     }
@@ -796,7 +811,7 @@
       var b = h("button", "bpcp-btn bpcp-chip", o[1]);
       b.type = "button";
       b.dataset.color = o[0];
-      b.addEventListener("click", function () { st.color = o[0]; flow.render(ctx, false); });
+      b.addEventListener("click", function () { st.color = o[0]; flow.render(ctx, false); track(ctx, "flow_color", { poll_value: o[0] }); });
       seg.appendChild(b);
     });
     ui.appendChild(seg);
@@ -826,7 +841,7 @@
     });
     svg.addEventListener("click", function (e) {
       var g = e.target.closest ? e.target.closest("[data-col]") : null;
-      if (g) { var c = +g.getAttribute("data-col"); flowSelect(ctx, st.sel === c ? -1 : c); }
+      if (g) { var c = +g.getAttribute("data-col"); flowSelect(ctx, st.sel === c ? -1 : c); track(ctx, "filter_group"); }
       else flowSelect(ctx, -1);
     });
     ctx.card.addEventListener("keydown", function (e) {
@@ -1095,6 +1110,7 @@
     /* a plain table of every figure in the story, for screen readers and skimmers */
     var det = h("details", "bpcp-table bpcp-sc-table");
     det.appendChild(h("summary", null, "Show the numbers"));
+    det.addEventListener("toggle", function () { if (det.open) track(ctx, "numbers_open"); });
     var rows = [];
     steps.forEach(function (st) {
       var s = st.s, f = st.f;
@@ -1107,13 +1123,20 @@
     root.appendChild(det);
     root.appendChild(h("p", "bpcp-foot", "<span>" + esc(cfg.source || "Source: PF Global poll for the Bipartisan Policy Center. PLACEHOLDER DATA.") + "</span>"));
 
-    var ctx = { root: root, stage: stage, dots: dots, steps: steps, list: list, cur: -1 };
+    var ctx = { root: root, cfg: cfg, stage: stage, dots: dots, steps: steps, list: list, cur: -1, stepsSeen: {} };
+    assignId(ctx);
     root.__bpcpScrolly = ctx;
     setStep(ctx, 0);
 
     if ("IntersectionObserver" in window) {
       var io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (en) { if (en.isIntersecting) setStep(ctx, +en.target.dataset.i); });
+        entries.forEach(function (en) {
+          if (!en.isIntersecting) return;
+          var k = +en.target.dataset.i;
+          setStep(ctx, k);
+          /* each step counts once per page view, so the last step reached reads as scroll depth through the story */
+          if (!ctx.stepsSeen[k]) { ctx.stepsSeen[k] = true; track(ctx, "story_step", { poll_step: k + 1, poll_steps: ctx.steps.length }); }
+        });
       }, { rootMargin: "-48% 0px -48% 0px" });  /* a step is current while it crosses the screen's middle */
       list.querySelectorAll(".bpcp-sc-step").forEach(function (li) { io.observe(li); });
     }
@@ -1172,22 +1195,298 @@
     }
   }
 
-  /* ---------- download image (cfg.download) ----------
-   * Draws the card's current view onto a canvas from the data, not from the
-   * page, so it works the same in every browser and needs no library. Only
-   * views with an image() method offer it (rank, for now). The PNG carries
-   * the question, the group shown, the bars, and the source line.
+  /* ---------- analytics ----------
+   * Every interaction pushes one "poll_interaction" event to the GTM
+   * dataLayer (GA4 picks it up through a Custom Event trigger) and the same
+   * name to Microsoft Clarity as a custom event, so session recordings and
+   * heatmaps can be filtered to people who used a chart. Nothing here sends
+   * data anywhere by itself: with no GTM or Clarity on the page it is inert.
+   *
+   *   poll_action    view, filter_dim, filter_group, expand, collapse,
+   *                  numbers_open, flow_color, flow_item, story_step,
+   *                  use_open, download_image, download_data,
+   *                  copy_citation, copy_link, arrive_by_link
+   *   poll_chart     the chart's anchor id (poll-q41), unique on the page
+   *   poll_question  Q41 (or "story" for the scrolling section)
+   *   poll_view      stack, rank, hero, flow, scrolly
+   *   poll_dim / poll_group   the breakdown and group showing at the time
    */
-  function addDownload(ctx) {
-    if (!ctx.cfg.download || !ctx.view.image || !window.HTMLCanvasElement) return;
-    var b = h("button", "bpcp-btn bpcp-dl", icon("download") + "<span>Download image</span>");
-    b.type = "button";
-    b.addEventListener("click", function () {
-      var go = function () { saveImage(ctx); };
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(go); else go();
-    });
-    ctx.card.insertBefore(b, ctx.foot);  /* right under the chart, above the notes */
+  function track(ctx, action, extra) {
+    var cfg = ctx.cfg || {}, st = ctx.state || {};
+    var d = {
+      event: "poll_interaction",
+      poll_action: action,
+      poll_chart: ctx.root ? ctx.root.id : "",
+      poll_question: ctx.q ? ctx.q.id : "story",
+      poll_view: cfg.view || "stack"
+    };
+    if (st.dim) d.poll_dim = st.dim;
+    if (ctx.banner) {
+      var col = st.sel != null ? st.sel : st.group;
+      d.poll_group = col > 0 ? ctx.banner[col].label : "All respondents";
+    }
+    if (extra) Object.keys(extra).forEach(function (k) { d[k] = extra[k]; });
+    try { (window.dataLayer = window.dataLayer || []).push(d); } catch (e) { /* never break the chart */ }
+    try {
+      if (typeof window.clarity === "function") {
+        window.clarity("event", "poll_" + action);
+        if (action !== "view") window.clarity("set", "poll_engaged", "yes");
+        if (/^(download|copy)_/.test(action)) window.clarity("set", "poll_reuse", action);
+      }
+    } catch (e) { /* ignore */ }
+    if (typeof window.BPCP_ON_TRACK === "function") window.BPCP_ON_TRACK(d);
   }
+
+  /* ---------- anchors ----------
+   * Each card gets a stable id (poll-q41, or cfg.id) so a link can land on
+   * one chart. scroll-margin in the CSS clears the theme's sticky header.
+   */
+  var usedIds = {};
+  function assignId(ctx) {
+    var root = ctx.root;
+    if (root.id) { usedIds[root.id] = true; return; }
+    var base = ctx.cfg.id || (ctx.q ? "poll-" + ctx.q.id.toLowerCase() : "poll-story");
+    var id = base, k = 2;
+    while (usedIds[id] || document.getElementById(id)) id = base + "-" + k++;
+    usedIds[id] = true;
+    root.id = id;
+    if (location.hash === "#" + id) {
+      setTimeout(function () { root.scrollIntoView({ block: "start" }); track(ctx, "arrive_by_link"); }, 60);
+    }
+  }
+  function chartUrl(ctx) {
+    var u = ctx.cfg.url || (location.origin + location.pathname);
+    return u.split("#")[0] + "#" + ctx.root.id;
+  }
+
+  /* ---------- citation ---------- */
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  var MON3 = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+  function fieldDates(raw) {
+    /* PF writes "12 Nov 2026 - 18 Nov 2026"; the house style is "November 12-18, 2026" */
+    var m = /^(\d+) (\w{3}) (\d{4}) - (\d+) (\w{3}) (\d{4})$/.exec(String(raw || "").trim());
+    if (!m || !(m[2] in MON3) || !(m[5] in MON3)) return null;
+    var a = MONTHS[MON3[m[2]]], b = MONTHS[MON3[m[5]]];
+    if (m[3] !== m[6]) return a + " " + m[1] + ", " + m[3] + "\u2013" + b + " " + m[4] + ", " + m[6];
+    return a === b ? a + " " + m[1] + "\u2013" + m[4] + ", " + m[3] : a + " " + m[1] + "\u2013" + b + " " + m[4] + ", " + m[3];
+  }
+  function pageTitle() {
+    var og = document.querySelector('meta[property="og:title"]');
+    var t = (og && og.content) || document.title || "";
+    return t.split(/\s+[|\u2013\u2014-]\s+/)[0].trim();
+  }
+  function pageDate(cfg) {
+    if (cfg.citeDate) return cfg.citeDate;
+    var m = document.querySelector('meta[property="article:published_time"]');
+    var d = m && m.content ? new Date(m.content) : null;
+    return d && !isNaN(d) ? MONTHS[d.getMonth()] + " " + d.getDate() + ", " + d.getFullYear() : "";
+  }
+  /* Chicago style, with the house "Available at:" line for online sources */
+  function citation(ctx) {
+    var cfg = ctx.cfg, meta = (ctx.data && ctx.data.meta) || {};
+    var qt = ctx.q ? (cfg.title || ctx.q.title.replace(/^Q\d+\.\s*/, "")) : "";
+    /* Chicago: closing punctuation goes inside the quotation marks */
+    var qText = ctx.q ? "Question " + ctx.q.id.replace(/^Q/, "") + ": \u201c" + qt + (/[.?!]$/.test(qt) ? "" : ".") + "\u201d" : "";
+    var dates = fieldDates(meta.fieldwork);
+    var survey = "Survey of " + (meta["sample size"] ? fmtN(meta["sample size"]) + " " : "") +
+      (meta["population represented"] ? meta["population represented"].replace(/^US /, "U.S. ").replace("working age", "working-age") : "adults") +
+      " conducted by PF Global for the Bipartisan Policy Center" + (dates ? ", " + dates : "") + ".";
+    var parts = ["Bipartisan Policy Center. \u201c" + (cfg.citeTitle || pageTitle()) + ".\u201d"];
+    var date = pageDate(cfg);
+    if (date) parts.push(date + ".");
+    if (qText) parts.push(qText);
+    parts.push(survey);
+    parts.push("Available at: " + chartUrl(ctx));
+    return parts.join(" ");
+  }
+
+  /* ---------- data (CSV) ----------
+   * The whole question, every breakdown it has, not just the group on
+   * screen. Groups under the reporting floor are blank, as on the page.
+   */
+  function csvCell(v) {
+    var s = String(v == null ? "" : v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function csvFor(ctx) {
+    var q = ctx.q, banner = ctx.banner;
+    var cols = [0];
+    ctx.dims.forEach(function (d) { cols = cols.concat(ctx.colsFor(d)); });
+    var out = [["question", "item", "answer", "breakdown", "group", "percent", "n_unweighted"]];
+    var title = q.title.replace(/^Q\d+\.\s*/, "");
+    q.tables.forEach(function (t) {
+      t.answers.forEach(function (a) {
+        cols.forEach(function (col) {
+          var n = t.n_unweighted[col] || 0;
+          var ok = col === 0 || n >= ctx.minN;
+          var v = a.values[col];
+          out.push([q.id + ". " + title, t.item || "", a.label, col === 0 ? "All respondents" : banner[col].dim,
+                    col === 0 ? "All respondents" : banner[col].label, ok && v != null ? (v * 100).toFixed(1) : "", ok ? n : ""]);
+        });
+      });
+    });
+    var meta = (ctx.data && ctx.data.meta) || {};
+    var note = (ctx.cfg.source || "Source: PF Global poll for the Bipartisan Policy Center.") +
+      " Percentages are weighted. Groups with fewer than " + ctx.minN + " respondents are left blank." +
+      (meta.fieldwork ? " Fieldwork: " + (fieldDates(meta.fieldwork) || meta.fieldwork) + "." : "") + " " + chartUrl(ctx);
+    return out.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n\r\n" + csvCell(note) + "\r\n";
+  }
+  function fileStem(ctx) {
+    return "bpc-ai-workforce-poll-" + ctx.q.id.toLowerCase();
+  }
+
+  function saveBlob(blob, name) {
+    /* a host page that can't download (the workbench artifact) shows the file instead */
+    if (typeof window.BPCP_ON_FILE === "function") { window.BPCP_ON_FILE(blob, name); return; }
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  function copyText(text, done) {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      ta.remove();
+      done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    else fallback();
+  }
+
+  /* ---------- "Use this chart" menu ----------
+   * cfg.use: false hides it. Image needs the view's image() method (every
+   * view has one); data, citation, and link work for every card.
+   */
+  function addUse(ctx) {
+    if (ctx.cfg.use === false) return;
+    var det = h("details", "bpcp-use");
+    det.innerHTML = '<summary>' + icon("share") + "<span>Use this chart</span></summary>" +
+      '<div class="bpcp-use-menu"><p class="bpcp-use-lead">Free to use with credit to the Bipartisan Policy Center.</p>' +
+      '<div class="bpcp-use-btns"></div><p class="bpcp-use-msg" aria-live="polite"></p>' +
+      '<p class="bpcp-use-cite"></p></div>';
+    var btns = det.querySelector(".bpcp-use-btns"), msg = det.querySelector(".bpcp-use-msg");
+    var citeBox = det.querySelector(".bpcp-use-cite");
+    function say(t) { msg.textContent = t; }
+    function add(ic, label, fn) {
+      var b = h("button", "bpcp-btn bpcp-use-btn", icon(ic) + "<span>" + label + "</span>");
+      b.type = "button";
+      b.addEventListener("click", fn);
+      btns.appendChild(b);
+    }
+    if (ctx.view.image && window.HTMLCanvasElement) {
+      add("download", "Download image", function () {
+        var go = function () { saveImage(ctx); say("Image saved as a PNG with the source line on it."); track(ctx, "download_image"); };
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(go); else go();
+      });
+    }
+    add("table", "Download data (CSV)", function () {
+      saveBlob(new Blob(["\ufeff" + csvFor(ctx)], { type: "text/csv;charset=utf-8" }), fileStem(ctx) + ".csv");
+      say("Data saved: every group for this question.");
+      track(ctx, "download_data");
+    });
+    add("quote", "Copy citation", function () {
+      var c = citation(ctx);
+      citeBox.textContent = c;
+      copyText(c, function (ok) { say(ok ? "Citation copied." : "Select the citation below to copy it."); });
+      track(ctx, "copy_citation");
+    });
+    add("link", "Copy link to this chart", function () {
+      var u = chartUrl(ctx);
+      copyText(u, function (ok) { say(ok ? "Link copied: " + u : "Link: " + u); });
+      track(ctx, "copy_link");
+    });
+    det.addEventListener("toggle", function () { if (det.open) track(ctx, "use_open"); });
+    ctx.card.insertBefore(det, ctx.foot);  /* right under the chart, above the notes */
+  }
+
+  /* ---------- image specs for each view ----------
+   * Drawn from the data, not the page, so it works the same everywhere. A
+   * row is either a single bar ({value, text, tick, color}) or a 100% stack
+   * ({segs: [{v, color}], sideText}). The PNG keeps the question, the group
+   * shown, the base and n, the source line, and the chart's address.
+   */
+  function imgNotes(ctx, n, t) {
+    var notes = [];
+    if (ctx.q.kind === "multi") notes.push("Respondents could choose more than one answer, so totals add to more than 100%.");
+    notes.push("Asked of: " + baseLabel((t || ctx.q.tables[0]).base) + "." + (n != null ? " n = " + fmtN(n) + " (unweighted)." : ""));
+    notes.push(ctx.cfg.source || "Source: PF Global poll for the Bipartisan Policy Center. PLACEHOLDER DATA.");
+    return notes;
+  }
+  function imgHead(ctx) {
+    return {
+      eyebrow: "Question " + ctx.q.id.replace(/^Q/, "") + " \u00b7 " + baseLabel(ctx.q.tables[0].base),
+      title: ctx.cfg.title || ctx.q.title.replace(/^Q\d+\.\s*/, "")
+    };
+  }
+  function groupSlug(label) { return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }
+
+  stack.image = function (ctx) {
+    var sp = stackSpec(ctx), t0 = ctx.q.tables[0], rows = stackRows(ctx), items = ctx.cfg.rows === "items";
+    var g = items ? ctx.state.group : 0;
+    var gLabel = g ? ctx.banner[g].label : "All respondents";
+    var legend = sp.visual.map(function (a) { return { label: t0.answers[a].label, color: sp.colors[a] || "s3" }; });
+    if (sp.side.length) legend.push({ label: sp.side.map(function (a) { return t0.answers[a].label; }).join(", ") + " (right)", color: "dk" });
+    var spec = imgHead(ctx);
+    spec.group = items ? gLabel : "By " + dimLabel(ctx.state.dim).toLowerCase();
+    spec.legend = legend;
+    spec.rows = rows.map(function (r) {
+      if (r.small) return { label: r.label, note: "Too few respondents to report (n = " + fmtN(r.n) + ")" };
+      return { label: r.label, strong: r.total,
+               segs: sp.visual.map(function (a) { return { v: r.values[a] || 0, color: sp.colors[a] || "s3" }; }),
+               sideText: sp.side.length ? pct(sum(r.values, sp.side)) : null };
+    });
+    spec.notes = imgNotes(ctx, items ? t0.n_unweighted[g] : t0.n_unweighted[0]);
+    if (items) {  /* an item asked of a narrower group (Q41's "keeping my current role") gets its own n */
+      rows.forEach(function (r) { if (r.n !== t0.n_unweighted[g]) spec.notes.splice(spec.notes.length - 1, 0, r.label + ": n = " + fmtN(r.n) + "."); });
+    }
+    spec.file = fileStem(ctx) + (items ? "-" + groupSlug(gLabel) : "-by-" + groupSlug(dimLabel(ctx.state.dim)));
+    return spec;
+  };
+
+  hero.image = function (ctx) {
+    var g = ctx.state.group, gLabel = g ? ctx.banner[g].label : "All respondents";
+    var spec = imgHead(ctx), parts = heroParts(ctx);
+    spec.group = gLabel;
+    spec.max = 1;
+    spec.big = true;
+    spec.rows = parts.map(function (part) {
+      var v = heroValue(ctx, g, part);
+      var says = String(part.says || part.label || "").replace(/\.$/, "");
+      return { label: says.charAt(0).toUpperCase() + says.slice(1), value: v, text: pct(v),
+               tick: g ? heroValue(ctx, 0, part) : null };
+    });
+    spec.tickLabel = g ? "All respondents" : null;
+    var t = ctx.q.tables[parts[0].table || 0];
+    spec.notes = imgNotes(ctx, t.n_unweighted[g], t);
+    spec.file = fileStem(ctx) + "-" + groupSlug(gLabel);
+    return spec;
+  };
+
+  flow.image = function (ctx) {
+    var col = ctx.state.sel == null ? -1 : ctx.state.sel, fd = ctx.flowData, row = flowRow(ctx, col);
+    var t = ctx.q.tables[ctx.state.item || 0];
+    var gLabel = col < 0 ? "All respondents" : ctx.banner[col].label;
+    var spec = imgHead(ctx);
+    if (t.item) spec.title += " " + t.item;
+    spec.group = gLabel;
+    spec.max = Math.min(1, Math.ceil(Math.max.apply(null, fd.order.map(function (a) { return row[a] || 0; })) * 10) / 10) || 1;
+    spec.rows = fd.order.map(function (a) {
+      return { label: t.answers[a].label, value: row[a] || 0, text: pct(row[a] || 0), color: (ctx.cfg.colors || {})[a] || "mid" };
+    });
+    spec.notes = imgNotes(ctx, t.n_unweighted[col < 0 ? 0 : col], t);
+    spec.file = fileStem(ctx) + (t.item ? "-" + groupSlug(t.item).slice(0, 40) : "") + "-" + groupSlug(gLabel);
+    return spec;
+  };
 
   function wrapText(c, text, maxW) {
     var words = String(text).split(/\s+/), lines = [], line = "";
@@ -1203,56 +1502,107 @@
 
   function saveImage(ctx) {
     var spec = ctx.view.image(ctx);
-    var W = 1200, PAD = 56, S = 1;
+    var W = 1200, PAD = 56;
     var sans = cssVar(ctx, "--bpcp-sans") || "Arial, sans-serif";
     var serif = cssVar(ctx, "--bpcp-serif") || "Georgia, serif";
     var ink = cssVar(ctx, "--bpcp-ink") || "#16202b", muted = cssVar(ctx, "--bpcp-muted") || "#566372";
-    var bar = cssVar(ctx, "--bpcp-bar") || "#2f6299", track = cssVar(ctx, "--bpcp-track") || "#eef1f4";
+    var bar = cssVar(ctx, "--bpcp-bar") || "#2f6299", track0 = cssVar(ctx, "--bpcp-track") || "#eef1f4";
     var navy = cssVar(ctx, "--bpcp-navy") || "#1f476c";
+    var dk = cssVar(ctx, "--bpcp-dk") || "#8d97a1", dkBg = cssVar(ctx, "--bpcp-dk-bg") || "#eef1f4";
+    var WHITE_INK = { dem: 1, rep: 1, nei: 1 };
+    function fill(tok) { return tok ? (cssVar(ctx, "--bpcp-" + tok) || bar) : bar; }
+    function inkOn(tok) { return WHITE_INK[tok] ? "#ffffff" : (cssVar(ctx, "--bpcp-" + tok + "-ink") || ink); }
     var cv = document.createElement("canvas"), c = cv.getContext("2d");
-    var labelW = 430, barX = PAD + labelW + 24, valW = 80, barW = W - PAD - valW - barX;
+    var stacked = spec.rows.some(function (r) { return r.segs; });
+    var labelW = spec.big ? 520 : (stacked ? 300 : 430), sideW = stacked ? 90 : 0, valW = stacked ? 0 : 80;
+    var barX = PAD + labelW + 24, barW = W - PAD - valW - sideW - barX;
+    var url = chartUrlSafe(ctx);
+
+    function hatch(x, y, w, hgt) {
+      c.fillStyle = dkBg; c.fillRect(x, y, w, hgt);
+      c.save(); c.beginPath(); c.rect(x, y, w, hgt); c.clip();
+      c.strokeStyle = dk; c.lineWidth = 2;
+      for (var k = -hgt; k < w; k += 8) { c.beginPath(); c.moveTo(x + k, y + hgt); c.lineTo(x + k + hgt, y); c.stroke(); }
+      c.restore();
+    }
+    function swatch(tok, x, y) { if (tok === "dk") hatch(x, y, 18, 18); else { c.fillStyle = fill(tok); c.fillRect(x, y, 18, 18); } }
 
     // measure pass, then draw pass, so the canvas is exactly as tall as the content
     function layout(draw) {
       var y = PAD;
-      c.textBaseline = "top";
+      c.textBaseline = "top"; c.textAlign = "left";
       c.font = "600 20px " + sans;
-      if (draw) { c.fillStyle = muted; c.fillText(spec.eyebrow.toUpperCase(), PAD, y); }
-      y += 34;
+      wrapText(c, spec.eyebrow.toUpperCase(), W - 2 * PAD).forEach(function (l) { if (draw) { c.fillStyle = muted; c.fillText(l, PAD, y); } y += 27; });
+      y += 7;
       c.font = "700 34px " + serif;
       wrapText(c, spec.title, W - 2 * PAD).forEach(function (l) { if (draw) { c.fillStyle = ink; c.fillText(l, PAD, y); } y += 44; });
       y += 10;
       c.font = "600 22px " + sans;
-      if (draw) {
-        c.fillStyle = bar; c.fillRect(PAD, y + 4, 18, 18);
-        c.fillStyle = ink; c.fillText(spec.group, PAD + 28, y + 2);
-        if (spec.tickLabel) {
-          var x = PAD + 28 + c.measureText(spec.group).width + 36;
-          c.fillStyle = ink; c.fillRect(x + 8, y, 3, 26);
-          c.fillText(spec.tickLabel, x + 24, y + 2);
+      if (draw) { c.fillStyle = ink; c.fillText(spec.group, PAD, y + 2); }
+      y += 38;
+      if (spec.legend) {
+        c.font = "400 19px " + sans;
+        var x = PAD;
+        spec.legend.forEach(function (it) {
+          var w = 28 + c.measureText(it.label).width + 24;
+          if (x + w > W - PAD) { x = PAD; y += 30; }
+          if (draw) { swatch(it.color, x, y + 2); c.fillStyle = ink; c.fillText(it.label, x + 26, y + 1); }
+          x += w;
+        });
+        y += 40;
+      } else if (spec.tickLabel) {
+        c.font = "400 19px " + sans;
+        if (draw) {
+          c.fillStyle = bar; c.fillRect(PAD, y + 2, 18, 18);
+          c.fillStyle = ink; c.fillText(spec.group, PAD + 26, y + 1);
+          var tx = PAD + 26 + c.measureText(spec.group).width + 30;
+          c.fillRect(tx, y - 1, 3, 24);
+          c.fillText(spec.tickLabel, tx + 12, y + 1);
         }
+        y += 40;
       }
-      y += 48;
       spec.rows.forEach(function (r) {
-        c.font = "400 22px " + sans;
+        c.font = (r.strong ? "700 " : "400 ") + "22px " + sans;
         var lines = wrapText(c, r.label, labelW);
         var rowH = Math.max(36, lines.length * 28) + 14;
+        var by = y + (rowH - 14 - 30) / 2;
         if (draw) {
           c.fillStyle = ink;
           lines.forEach(function (l, i) { c.fillText(l, PAD, y + i * 28 + (rowH - 14 - lines.length * 28) / 2 + 2); });
-          var by = y + (rowH - 14 - 30) / 2;
-          c.fillStyle = track; c.fillRect(barX, by, barW, 30);
-          c.fillStyle = bar; c.fillRect(barX, by, Math.max(2, barW * r.value / spec.max), 30);
-          if (r.tick != null) { c.fillStyle = ink; c.fillRect(barX + barW * r.tick / spec.max - 1.5, by - 5, 3, 40); }
-          c.font = "700 22px " + sans; c.textAlign = "right"; c.fillStyle = ink;
-          c.fillText(r.text, W - PAD, by + 4);
-          c.textAlign = "left";
+          if (r.note) {
+            c.font = "italic 400 19px " + sans; c.fillStyle = muted; c.fillText(r.note, barX, by + 5);
+          } else if (r.segs) {
+            var x0 = barX;
+            r.segs.forEach(function (sg) {
+              var w = barW * sg.v;
+              if (sg.color === "dk") hatch(x0, by, w, 30); else { c.fillStyle = fill(sg.color); c.fillRect(x0, by, w, 30); }
+              if (w >= 46) {
+                c.font = "700 18px " + sans; c.textAlign = "center";
+                c.fillStyle = sg.color === "dk" ? ink : inkOn(sg.color);
+                c.fillText(pct(sg.v), x0 + w / 2, by + 6);
+                c.textAlign = "left";
+              }
+              x0 += w;
+              c.fillStyle = "#ffffff"; c.fillRect(x0 - 1, by, 2, 30);  /* surface gap between segments */
+            });
+            if (r.sideText) {
+              hatch(W - PAD - sideW + 14, by + 6, 18, 18);
+              c.font = "600 19px " + sans; c.fillStyle = ink; c.fillText(r.sideText, W - PAD - sideW + 40, by + 5);
+            }
+          } else {
+            c.fillStyle = track0; c.fillRect(barX, by, barW, 30);
+            c.fillStyle = fill(r.color); c.fillRect(barX, by, Math.max(2, barW * r.value / (spec.max || 1)), 30);
+            if (r.tick != null) { c.fillStyle = ink; c.fillRect(barX + barW * r.tick / (spec.max || 1) - 1.5, by - 5, 3, 40); }
+            c.font = "700 22px " + sans; c.textAlign = "right"; c.fillStyle = ink;
+            c.fillText(r.text, W - PAD, by + 4);
+            c.textAlign = "left";
+          }
         }
         y += rowH;
       });
       y += 18;
       c.font = "400 17px " + sans;
-      spec.notes.forEach(function (n) {
+      spec.notes.concat(url ? [url] : []).forEach(function (n) {
         wrapText(c, n, W - 2 * PAD).forEach(function (l) { if (draw) { c.fillStyle = muted; c.fillText(l, PAD, y); } y += 24; });
       });
       y += 16;
@@ -1264,21 +1614,19 @@
       return y;
     }
     var H = layout(false);
-    cv.width = W * S; cv.height = H * S;
-    c.scale(S, S);
+    cv.width = W; cv.height = H;
     c.fillStyle = "#ffffff"; c.fillRect(0, 0, W, H);
     layout(true);
     cv.toBlob(function (blob) {
       if (!blob) return;
-      /* a host page that can't download (the workbench artifact) can show the image instead */
       if (typeof window.BPCP_ON_IMAGE === "function") { window.BPCP_ON_IMAGE(blob, spec.file + ".png"); return; }
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = spec.file + ".png";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      saveBlob(blob, spec.file + ".png");
     }, "image/png");
+  }
+  /* the address printed on the image: only a real page, never a preview or file URL */
+  function chartUrlSafe(ctx) {
+    var u = chartUrl(ctx);
+    return /^https:\/\//.test(u) ? u.replace(/^https:\/\/(www\.)?/, "") : "";
   }
 
   /* ---------- public API ---------- */
@@ -1325,7 +1673,9 @@
       .catch(function (err) {
         els.forEach(function (el) {
           el.classList.add("bpcp", "is-error");
-          el.textContent = "This chart could not load. The figures are in the text of this page.";
+          var wait = el.querySelector(".bpcp-wait");
+          if (wait) wait.textContent = "This chart could not load. Its figures are below.";
+          else el.textContent = "This chart could not load. The figures are in the text of this page.";
         });
         if (window.console) console.error("BPCPoll:", err);
       });
@@ -1336,7 +1686,7 @@
     document.querySelectorAll(".bpcp details").forEach(function (d) { d.open = true; });
   });
 
-  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.5.1" };
+  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.6.0" };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
