@@ -16,7 +16,8 @@
  *           one group at a time). Optional diverging layout around a center line.
  *   rank    ranked bars for long or select-several lists, one group at a time,
  *           with a tick marking all respondents.
- *   hero    one headline number with a 10 x 10 waffle.
+ *   hero    one headline number with a 10 x 10 waffle (or two or three side by side).
+ *   donut   parts of a whole for a single-answer question, one group at a time.
  *
  * Motion: bars grow in once when a card scrolls into view (every time, with
  * window.BPCP_REPLAY = true), the headline
@@ -138,7 +139,7 @@
     var num = q.id.replace(/^Q/, "");
     var head = h("header", "bpcp-head");
     head.innerHTML = '<span class="bpcp-icon">' + icon(cfg.icon) + "</span>" +
-      '<div><p class="bpcp-eyebrow">Question ' + esc(num) + " · " + esc(baseLabel(t0.base)) + "</p>" +
+      '<div>' + (compact(ctx) ? "" : '<p class="bpcp-eyebrow">Question ' + esc(num) + " · " + esc(baseLabel(t0.base)) + "</p>") +
       '<h3 class="bpcp-q">' + esc(cfg.title || q.title.replace(/^Q\d+\.\s*/, "")) + "</h3></div>";
     card.appendChild(head);
 
@@ -244,8 +245,21 @@
     }).join("");
   }
 
+  /* Compact cards (data.meta.compact, or cfg.compact): no "Question N" eyebrow, and the
+     footer keeps only who was asked (when it isn't everyone), the chart's own notes,
+     and the source. The page's text carries the method. Team edits, November 30. */
+  function compact(ctx) { return ctx.cfg.compact != null ? !!ctx.cfg.compact : !!(ctx.data.meta && ctx.data.meta.compact); }
+
   function setFoot(ctx, n, extra) {
     var t0 = ctx.q.tables[0];
+    if (compact(ctx)) {
+      var c = [];
+      if (baseLabel(t0.base) !== "All respondents") c.push("Asked of: " + esc(baseLabel(t0.base)) + ". " + (n != null ? "n = " + fmtN(n) + " (unweighted)." : ""));
+      if (extra) c.push(esc(extra));
+      c.push(esc(ctx.cfg.source || ""));
+      ctx.foot.innerHTML = c.map(function (l) { return "<span>" + l + "</span>"; }).join("");
+      return;
+    }
     var lines = [
       "Asked of: " + esc(baseLabel(t0.base)) + ". " + (n != null ? "n = " + fmtN(n) + " (unweighted)." : ""),
       "Groups with fewer than " + ctx.minN + " respondents are not shown. Percentages may not add to 100 because of rounding."
@@ -632,7 +646,8 @@
 
   function heroValue(ctx, col, part) {
     part = part || heroParts(ctx)[0];
-    var t = ctx.q.tables[part.table || 0];
+    var q = part.q ? ctx.data.questions[part.q] : ctx.q;  /* an item can come from another question (Q26 + Q27) */
+    var t = q.tables[part.table || 0];
     return sum(t.answers.map(function (a) { return a.values[col]; }), part.sum || [0]);
   }
 
@@ -1033,7 +1048,102 @@
     }
   };
 
-  var VIEWS = { stack: stack, rank: rank, hero: hero, flow: flow };
+  /* ---------- view: donut (parts of a whole, one group at a time) ----------
+   * For a single-answer question whose answers add to 100% (Q22). The team asked
+   * for something other than bars here (November 30). Segments run clockwise from
+   * 12 o'clock in cfg.order; each answer keeps its color whatever group is picked.
+   *
+   * cfg: order (answer indices), colors ({answer: token}), lead (answer shown in
+   *      the middle; default the first in order), leadSays ("say human skills").
+   * A label written "Name (e.g. examples)" shows the examples on a second line.
+   */
+  var DONUT_R = 78, DONUT_C = 2 * Math.PI * DONUT_R, DONUT_GAP = 2.5;
+
+  function donutSpec(ctx) {
+    var t = ctx.q.tables[0], cfg = ctx.cfg;
+    var order = cfg.order || t.answers.map(function (a, i) { return i; });
+    return { t: t, order: order, lead: cfg.lead != null ? cfg.lead : order[0] };
+  }
+  function donutLabel(label) {
+    var m = /^(.*?)\s*\((e\.g\.[^)]*)\)\s*$/.exec(label);
+    return m ? { name: m[1], ex: m[2] } : { name: label, ex: "" };
+  }
+  function drawDonut(ctx, from0) {
+    var sp = donutSpec(ctx), g = ctx.state.group, d = ctx.donut, at = 0;
+    d.segs.forEach(function (c, j) {
+      var v = sp.t.answers[sp.order[j]].values[g] || 0, len = v * DONUT_C;
+      var vis = Math.max(0, len - (len > DONUT_GAP * 2 ? DONUT_GAP : 0));
+      c.style.strokeDasharray = from0 ? "0 " + DONUT_C : r1(vis) + " " + r1(DONUT_C);
+      c.style.strokeDashoffset = from0 ? "0" : String(r1(-at));
+      at += len;
+    });
+  }
+
+  var donut = {
+    oneGroup: true,
+    render: function (ctx, animate) {
+      var cfg = ctx.cfg, g = ctx.state.group, sp = donutSpec(ctx), t = sp.t;
+      if (!ctx.donut) {
+        var wrap = h("div", "bpcp-donut");
+        var fig = h("div", "bpcp-donut-fig");
+        var svg = svgEl("svg", { viewBox: "0 0 200 200", role: "img", "class": "bpcp-donut-svg" });
+        svgEl("circle", { cx: 100, cy: 100, r: DONUT_R, "class": "bpcp-donut-track" }, svg);
+        var segs = sp.order.map(function (a) {
+          var c = svgEl("circle", { cx: 100, cy: 100, r: DONUT_R, "class": "bpcp-dseg", transform: "rotate(-90 100 100)" }, svg);
+          c.style.stroke = answerFill(ctx, a);
+          return c;
+        });
+        fig.appendChild(svg);
+        fig.appendChild(h("div", "bpcp-donut-mid", '<div class="bpcp-big" aria-live="polite"></div><p class="bpcp-says"></p>'));
+        var list = h("ul", "bpcp-dlist");
+        wrap.appendChild(fig);
+        wrap.appendChild(list);
+        ctx.plot.innerHTML = "";
+        ctx.plot.appendChild(wrap);
+        ctx.donut = { svg: svg, segs: segs, list: list, mid: fig.querySelector(".bpcp-donut-mid") };
+        drawDonut(ctx, true);
+      }
+      setLegend(ctx, []);
+      ctx.legend.hidden = true;
+      var gLabel = g === 0 ? "All respondents" : ctx.banner[g].label;
+      var row = t.answers.map(function (a) { return a.values[g] || 0; });
+      ctx.donut.segs.forEach(function (c, j) {
+        var a = sp.order[j];
+        c.setAttribute("data-tip", "<b>" + pct(row[a]) + "</b> " + esc(donutLabel(t.answers[a].label).name) + "<br>" + esc(gLabel));
+      });
+      ctx.donut.mid.querySelector(".bpcp-big").textContent = pct(row[sp.lead]);
+      ctx.donut.mid.querySelector(".bpcp-says").textContent = cfg.leadSays || donutLabel(t.answers[sp.lead].label).name;
+      ctx.donut.list.innerHTML = sp.order.map(function (a) {
+        var lb = donutLabel(t.answers[a].label);
+        var cmp = g === 0 ? "" : '<span class="bpcp-dall">All: ' + pct(t.answers[a].values[0]) + "</span>";
+        return '<li><span class="bpcp-sw c-' + ((cfg.colors || {})[a] || "mid") + '"></span>' +
+          '<span class="bpcp-dname">' + esc(lb.name) + (lb.ex ? '<small>' + esc(lb.ex) + "</small>" : "") + "</span>" +
+          '<span class="bpcp-dval">' + pct(row[a]) + cmp + "</span></li>";
+      }).join("");
+      ctx.donut.svg.setAttribute("aria-label", gLabel + ": " + sp.order.map(function (a) {
+        return pct(row[a]) + " " + donutLabel(t.answers[a].label).name; }).join(", "));
+      if (!ctx.played && !reduced()) drawDonut(ctx, true); else drawDonut(ctx, false);
+      setFoot(ctx, t.n_unweighted[g]);
+    },
+    intro: function (ctx) {
+      drawDonut(ctx, true);
+      void ctx.donut.svg.getBoundingClientRect();
+      requestAnimationFrame(function () { drawDonut(ctx, false); });
+    },
+    settle: function (ctx) { drawDonut(ctx, false); },
+    table: function (ctx) {
+      var sp = donutSpec(ctx), t = sp.t;
+      var head = ["Group"].concat(sp.order.map(function (a) { return donutLabel(t.answers[a].label).name; }), ["n"]);
+      var rows = [0].concat(ctx.colsFor(ctx.state.dim)).map(function (col) {
+        var small = t.n_unweighted[col] < ctx.minN;
+        return [col === 0 ? "All respondents" : ctx.banner[col].label]
+          .concat(sp.order.map(function (a) { return small ? "—" : pct(t.answers[a].values[col]); }), [fmtN(t.n_unweighted[col])]);
+      });
+      return { head: head, rows: rows };
+    }
+  };
+
+  var VIEWS = { stack: stack, rank: rank, hero: hero, flow: flow, donut: donut };
 
   /* ---------- scrollytelling ----------
    * A sticky stage beside (or, in a narrow column, above) a list of text steps.
@@ -1491,6 +1601,21 @@
     return spec;
   };
 
+  donut.image = function (ctx) {
+    var sp = donutSpec(ctx), g = ctx.state.group, t = sp.t;
+    var gLabel = g ? ctx.banner[g].label : "All respondents";
+    var spec = imgHead(ctx);
+    spec.group = gLabel;
+    var vals = sp.order.map(function (a) { return t.answers[a].values[g] || 0; });
+    spec.max = Math.min(1, Math.ceil(Math.max.apply(null, vals) * 10) / 10) || 1;
+    spec.rows = sp.order.map(function (a, j) {
+      return { label: donutLabel(t.answers[a].label).name, value: vals[j], text: pct(vals[j]), color: (ctx.cfg.colors || {})[a] || "mid" };
+    });
+    spec.notes = imgNotes(ctx, t.n_unweighted[g], t);
+    spec.file = fileStem(ctx) + "-" + groupSlug(gLabel);
+    return spec;
+  };
+
   function wrapText(c, text, maxW) {
     var words = String(text).split(/\s+/), lines = [], line = "";
     words.forEach(function (w) {
@@ -1689,7 +1814,7 @@
     document.querySelectorAll(".bpcp details").forEach(function (d) { d.open = true; });
   });
 
-  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.6.1" };
+  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.7.0" };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
