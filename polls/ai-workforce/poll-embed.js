@@ -105,6 +105,10 @@
       return null;
     }
     if (cfg.merge) q = mergeAnswers(q, cfg.merge);
+    if (cfg.tables) {  /* draw only these items of a grid (Q48's flow chart leaves out an item PF broke down by other groups) */
+      var keep = cfg.tables;
+      q = Object.assign({}, q, { tables: q.tables.filter(function (t, i) { return keep.indexOf(i) >= 0; }) });
+    }
     var view = VIEWS[cfg.view || "stack"];
     var banner = data.banner;
     /* a question's own breakdowns (q.dims, from the importer) unless the card names some */
@@ -1841,7 +1845,7 @@
     document.querySelectorAll(".bpcp details").forEach(function (d) { d.open = true; });
   });
 
-  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.7.1" };
+  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.7.2" };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
