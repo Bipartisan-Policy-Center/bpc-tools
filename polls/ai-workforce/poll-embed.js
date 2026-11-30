@@ -104,6 +104,7 @@
       root.textContent = "Question " + cfg.q + " is not in the data.";
       return null;
     }
+    if (cfg.merge) q = mergeAnswers(q, cfg.merge);
     var view = VIEWS[cfg.view || "stack"];
     var banner = data.banner;
     /* a question's own breakdowns (q.dims, from the importer) unless the card names some */
@@ -127,6 +128,26 @@
     arm(ctx);
     root.__bpcp = ctx;
     return ctx;
+  }
+
+  /* cfg.merge: [{label, of: [answer indices]}, ...] draws a question with some answers
+     combined (Q48's six answers as four). Values add; "of" indices are the file's. */
+  function mergeAnswers(q, merge) {
+    var out = {};
+    Object.keys(q).forEach(function (k) { out[k] = q[k]; });
+    out.tables = q.tables.map(function (t) {
+      var nt = {};
+      Object.keys(t).forEach(function (k) { nt[k] = t[k]; });
+      nt.answers = merge.map(function (m) {
+        return { label: m.label, values: t.answers[0].values.map(function (v, col) {
+          var tot = 0, any = false;
+          m.of.forEach(function (a) { var x = t.answers[a] && t.answers[a].values[col]; if (x != null) { tot += x; any = true; } });
+          return any ? Math.round(tot * 10000) / 10000 : null;
+        }) };
+      });
+      return nt;
+    });
+    return out;
   }
 
   function buildShell(ctx) {
@@ -201,6 +222,12 @@
 
     root.appendChild(card);
     syncFilters(ctx);
+  }
+
+  /* n = 0 means the workbook has no figures for this group on this item (PF broke Q48's
+     "planned major" item down by different groups), not that nobody answered. */
+  function tooFewText(n) {
+    return n ? "Too few respondents to report (n = " + fmtN(n) + ")" : "Not reported for this group";
   }
 
   function groupSmall(ctx, col) {
@@ -452,7 +479,7 @@
     var lab = '<div class="bpcp-rlab" data-tip="' + esc(esc(row.label) + "<br>n = " + fmtN(row.n)) + '"><span class="bpcp-name">' + esc(row.label) +
       '</span><span class="bpcp-n">n = ' + fmtN(row.n) + "</span></div>";
     if (row.small) {
-      return lab + '<div class="bpcp-toofew">Too few respondents to report (n = ' + fmtN(row.n) + ")</div>";
+      return lab + '<div class="bpcp-toofew">' + esc(tooFewText(row.n)) + "</div>";
     }
     var track;
     if (sp.div) {
@@ -805,7 +832,7 @@
     var ui = h("div", "bpcp-flow-ui");
     if (q.tables.length > 1) {
       var id = "bpcp-item-" + Math.random().toString(36).slice(2, 8);
-      var wrap = h("div", "bpcp-flow-item", '<label class="bpcp-filter-label" for="' + id + '">Area</label>');
+      var wrap = h("div", "bpcp-flow-item", '<label class="bpcp-filter-label" for="' + id + '">' + esc(cfg.itemPrompt || "Area") + "</label>");
       var sel = h("select", "bpcp-select");
       sel.id = id;
       q.tables.forEach(function (t, i) {
@@ -1553,7 +1580,7 @@
     spec.group = items ? gLabel : "By " + dimLabel(ctx.state.dim).toLowerCase();
     spec.legend = legend;
     spec.rows = rows.map(function (r) {
-      if (r.small) return { label: r.label, note: "Too few respondents to report (n = " + fmtN(r.n) + ")" };
+      if (r.small) return { label: r.label, note: tooFewText(r.n) };
       return { label: r.label, strong: r.total,
                segs: sp.visual.map(function (a) { return { v: r.values[a] || 0, color: sp.colors[a] || "s3" }; }),
                sideText: sp.side.length ? pct(sum(r.values, sp.side)) : null };
@@ -1814,7 +1841,7 @@
     document.querySelectorAll(".bpcp details").forEach(function (d) { d.open = true; });
   });
 
-  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.7.0" };
+  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.7.1" };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
