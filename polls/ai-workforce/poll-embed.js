@@ -1369,9 +1369,12 @@
    */
   function addUse(ctx) {
     if (ctx.cfg.use === false) return;
+    /* the reuse line: cfg.credit, else the data file's meta.credit, else the default */
+    var credit = ctx.cfg.credit || ((ctx.data && ctx.data.meta) || {}).credit ||
+      "Free to use with credit to the Bipartisan Policy Center and PF Global.";
     var det = h("details", "bpcp-use");
     det.innerHTML = '<summary>' + icon("share") + "<span>Use this chart</span></summary>" +
-      '<div class="bpcp-use-menu"><p class="bpcp-use-lead">Free to use with credit to the Bipartisan Policy Center.</p>' +
+      '<div class="bpcp-use-menu"><p class="bpcp-use-lead">' + esc(credit) + '</p>' +
       '<div class="bpcp-use-btns"></div><p class="bpcp-use-msg" aria-live="polite"></p>' +
       '<p class="bpcp-use-cite"></p></div>';
     var btns = det.querySelector(".bpcp-use-btns"), msg = det.querySelector(".bpcp-use-msg");
@@ -1686,7 +1689,7 @@
     document.querySelectorAll(".bpcp details").forEach(function (d) { d.open = true; });
   });
 
-  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.6.0" };
+  window.BPCPoll = { mount: mount, mountScrolly: mountScrolly, mountAll: mountAll, replayAll: replayAll, icons: ICONS, version: "0.6.1" };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
